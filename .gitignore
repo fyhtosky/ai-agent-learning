@@ -1,0 +1,15 @@
+# 密钥，绝不进 git
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# IDE
+.idea/
+.vscode/
+.DS_Store
