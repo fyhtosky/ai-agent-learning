@@ -8,6 +8,7 @@
    模型能连续调用 3 个工具后给出最终回答——全程你只调用了 LLM 和工具，没有硬编码流程。
 """
 
+import json
 import os
 from datetime import datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from openai import OpenAI
 
 load_dotenv()
 client = OpenAI(base_url=os.getenv("LLM_BASE_URL"), api_key=os.getenv("LLM_API_KEY"))
-MODEL = os.getenv("LLM_MODEL", "deepseek-chat")
+MODEL = os.getenv("LLM_MODEL", "GLM-5.3-Flash")
 
 # ══ 第一部分：工具的"执行端"（真实函数，已提供）══════════════════════════
 
@@ -39,6 +40,8 @@ def read_file(path: str) -> str:
 
 TOOL_FUNCS = {"get_current_time": get_current_time, "calculator": calculator, "read_file": read_file}
 
+class MaxIterationsError(Exception):
+    """任务在预算轮数内未完成"""
 # ══ 第二部分：工具的"声明端"（schema —— 由你手写）════════════════════════
 
 TOOL_SCHEMAS = [
@@ -46,6 +49,56 @@ TOOL_SCHEMAS = [
     # {"type": "function", "function": {"name": ..., "description": ..., "parameters": {...JSON Schema...}}}
     # 写的时候思考：description 给谁看的？parameter 的 description 影响模型什么行为？
     # 文档：https://platform.openai.com/docs/guides/function-calling
+    {
+        "type": "function",
+        "function": {
+             "name": "get_current_time",
+             "strict": True,
+             "description": "获取当前时间.",
+             "parameters": {
+             },
+        }
+
+    },
+     {
+        "type": "function",
+        "function":{
+            "name": "calculator",
+            "strict": True,
+            "description": "计算数学公式结果.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "expression": {
+                        "type": "string",
+                        "description": "数学计算，数字和四则运算",
+                    },
+                },
+                "required": ["expression"],
+                "additionalProperties": False,
+            },
+        }
+
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "strict": True,
+            "description": "根据提供的文档名称，找到文档路径，读取对应的文档内容.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "这是个文档名，需要找到这个文档，返回真实的路径",
+                    },
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+        }
+    },
 ]
 
 # ══ 第三部分：工具循环（★ 今天的主角 ★）════════════════════════════════
@@ -69,7 +122,24 @@ def run_agent_task(user_message: str, max_iterations: int = 8) -> str:
             return msg.content                         # 没有工具调用 = 最终回答
         return "达到最大循环次数仍未完成"
     """
-    raise NotImplementedError("任务：照伪代码实现工具循环")
+    prompts = [{"role": "system", "content": "你是一个可调用外部工具的通用任务助手。遇到当前时间问题时调用时间工具；"
+                                              "遇到算术问题时精确计算；遇到文件内容问题时调用文件读取工具。"
+                                              "若工具不可用或权限不足，明确说明无法获取，不要编造。回答要简洁、准确"},
+                 {"role": "user", "content": user_message}]
+    for index in range(max_iterations):
+        print(f"── 第 {index + 1} 轮 ──")
+        resp = client.chat.completions.create(model=MODEL, messages=prompts, tools=TOOL_SCHEMAS)
+        msg = resp.choices[0].message
+        prompts.append(msg)
+        if msg.tool_calls:
+            for tc in msg.tool_calls:
+                args = json.loads(tc.function.arguments)
+                result = TOOL_FUNCS[tc.function.name](**args)
+                print(f"  🔧 {tc.function.name}({args}) → {result[:80]}")
+                prompts.append({"role": "tool", "tool_call_id": tc.id, "content": result})
+            continue
+        return msg.content
+    raise MaxIterationsError(f"达到最大循环次数（{max_iterations}）仍未完成")
 
 
 if __name__ == "__main__":
