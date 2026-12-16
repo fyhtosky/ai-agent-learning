@@ -19,7 +19,8 @@ from openai import OpenAI
 load_dotenv()
 client = OpenAI(base_url=os.getenv("LLM_BASE_URL"), api_key=os.getenv("LLM_API_KEY"))
 MODEL = os.getenv("LLM_MODEL", "GLM-5.3-Flash")
-
+#项目根路径
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # ══ 第一部分：工具的"执行端"（真实函数，已提供）══════════════════════════
 
 def get_current_time() -> str:
@@ -34,6 +35,8 @@ def calculator(expression: str) -> str:
 
 def read_file(path: str) -> str:
     p = Path(path)
+    if not p.is_absolute():  # 相对路径 → 锚定到项目根
+        p = PROJECT_ROOT / p
     if not p.exists():
         return f"ERROR: 文件不存在: {path}"
     return p.read_text(encoding="utf-8")[:500]  # 截断，防上下文爆炸
