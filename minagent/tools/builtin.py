@@ -6,14 +6,14 @@
 实现顺序建议：read_file → write_file → list_dir → run_shell → web_search
 每写完一个，就在 Python REPL 里手动调用验证（别等 agent 整链路一起调）。
 """
+import asyncio
 import json
 import os
-import asyncio
 import re
 from pathlib import Path
 
 from minagent.config import settings
-from minagent.tools.registry import registry   # 顶部补这行 import
+from minagent.tools.registry import registry  # 顶部补这行 import
 
 #项目根路径
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -85,7 +85,7 @@ def read_file(path:str)->str:
     if len(content) > settings.file_read_limit:
         return content[
             :settings.file_read_limit
-        ] + "\n[n内容已截断]"  # 截断，防上下文爆炸
+        ] + "\n[内容已截断]"  # 截断，防上下文爆炸
     return content # 截断，防上下文爆炸
 
 
@@ -101,7 +101,7 @@ def write_file(path:str, content:str):
     if not p.exists():
        p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
-    return f"ok:已写入: {path}{len(content)} 字符"
+    return f"OK: 已写入 {path}（{len(content)} 字符）"
 
 
 # 🔨 工具 3：list_dir
@@ -114,15 +114,14 @@ def list_dir(path:str=".")->str:
     if not p.is_absolute():
         p = PROJECT_ROOT / p
     try:
-       entries=[]
+       entries: list[tuple[bool, str]] = []          # ← 元组 (是否目录, 名字)，不是 set
        with os.scandir(p) as it:
            for entry in it:
                try:
                   is_dir = entry.is_dir()
                except OSError:
                    is_dir = False
-                   name=entry.name+("/" if is_dir else "")
-                   entries.append({is_dir,name})
+               entries.append((is_dir, entry.name))   # 元组：可索引、有序（set 不行）
     except FileNotFoundError:
            return f"Error:path not found: {path}"
     except NotADirectoryError:
@@ -134,7 +133,14 @@ def list_dir(path:str=".")->str:
     if not entries:
         return f"Error:(empty: {path})"
     entries.sort(key=lambda x:(not x[0],x[1].lower()))
-    return "\n".join(name  for name in entries)
+    if not entries:
+        return f"目录为空: {path}"
+    return "\n".join(
+        f"[目录] {name}" if is_dir else f"[文件] {name}"
+            for is_dir, name in entries
+    )
+
+
 # 🔨 工具 4：run_shell
 #   参数 command: str；用 subprocess 执行，返回 stdout+stderr（同样要截断）。
 #   硬性要求：
@@ -144,26 +150,13 @@ def list_dir(path:str=".")->str:
 #     命中则不执行，返回 "ERROR: 危险命令已拦截"。把你的拦截清单写在 docstring 里。
 #   💭 思考题：run_shell 是能力最强的工具也是最大的安全洞。生产环境你会怎么加固？
 @registry.tool
-async def run_shell(cmd:str)->str:
-    """在 shell 中执行命令，返回 stdout+stderr（已合并、已截断）。
-    (r"\brm\s+(?:-\S+\s+)*-\S*[rR]\S*[^;|&]*?(?:^|\s)/(?:\*|\s|$)", "rm -rf /"),
-    (r"--no-preserve-root",                              "rm --no-preserve-root"),
-    (r"\bmkfs(?:\.\w+)?\b",                              "mkfs 格式化"),
-    (r"\bdd\b[^;|&]*\bof=/dev/",                         "dd 写块设备"),
-    (r">\s*/dev/(?:sd|nvme|hd|vd|mmcblk)\w*",            "重定向写裸设备"),
-    (r"\b(?:shutdown|reboot|halt|poweroff)\b",           "关机/重启"),
-    (r"\binit\s+[06]\b",                                 "init 0/6"),
-    (r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;",            "fork bomb"),
-    (r"\bchmod\s+(?:-R|--recursive)\s+777\s+/\s*$",      "chmod -R 777 /"),
-    (r"\bchown\s+-R\s+\S+\s+/\s*$",                      "chown -R /"),
-    (r"\bkill\s+-9\s+-1\b",                              "kill 所有进程"),
-    (r"\b(?:curl|wget)\b[^|;]*\|\s*(?:ba|z|k)?sh\b",     "管道执行远程脚本"),
-    (r">\s*/etc/(?:passwd|shadow|fstab|sudoers)",        "覆盖系统配置"),"""
-    hit=danger_label(cmd)
+async def run_shell(command: str) -> str:
+    """在 shell 中执行命令，返回 stdout+stderr（已合并、已截断）危险命令拦截（详见源码 DANGEROUS_PATTERNS）"""
+    hit = danger_label(command)
     if hit:
         return f"ERROR: 危险命令已拦截(命中规则：{hit})"
     try:
-        process = await asyncio.create_subprocess_shell(cmd,
+        process = await asyncio.create_subprocess_shell(command,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE)
     except OSError as e:
@@ -195,3 +188,22 @@ async def web_search(query:str)->str:
 #   python -m minagent.tools.builtin  →  打印 registry.to_openai_schemas()，
 #   检查每个 schema 的字段和描述是否"说得清楚"（念出来，像跟模型解释一样）。
 
+if __name__ == "__main__":
+    import asyncio
+    import json
+
+    print("── 注册的 schema（念一遍，说得通才算好）──")
+    print(json.dumps(registry.to_openai_schemas(), ensure_ascii=False, indent=2))
+
+    async def _smoke():
+        print("\n── 冒烟测试 ──")
+        print(await registry.execute("list_dir", '{"path": "."}'))                      # 正常
+        print(await registry.execute("read_file", '{"path": "README.md"}'))             # 正常
+        print(await registry.execute("write_file", '{"path": "/tmp/t6.txt", "content": "hi"}'))  # 写+父目录
+        print(await registry.execute("run_shell", '{"command": "echo hello"}'))          # 正常
+        print(await registry.execute("run_shell", '{"command": "rm -rf /"}'))            # 应拦截
+        print(await registry.execute("run_shell", '{"command": "sleep 30"}'))            # 应超时
+        print(await registry.execute("read_file", '{"path": "没有这个文件.txt"}'))        # 应 ERROR
+        print(await registry.execute("web_search", '{"query": "python agent"}'))         # mock
+
+    asyncio.run(_smoke())
