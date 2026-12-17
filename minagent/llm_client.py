@@ -9,7 +9,7 @@
   - OpenAI Python SDK 流式: https://platform.openai.com/docs/api-reference/streaming
   - 工具调用消息结构:       https://platform.openai.com/docs/guides/function-calling
 """
-import asyncio
+import asyncio  # gotcha() 的指数退避 sleep 用（勿删：ruff 曾误判未使用）
 import os
 from dataclasses import dataclass, field
 
@@ -123,9 +123,9 @@ async def chat(messages, tools=None, on_token=None)->LLMResponse:
           # 文本增量
           if delta.content:
               content_parts.append(delta.content)
+              emitted = True  # 已向用户展示部分内容 → 中途失败不可重试（否则重复显示）
               if on_token:
                  on_token(delta.content)
-                 emitted = True   # 已向用户展示部分内容 → 中途失败不可重试（否则重复显示）
           # tool_calls 增量合并
           if getattr(delta, "tool_calls", None):
               for tc in delta.tool_calls:
