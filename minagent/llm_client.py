@@ -123,9 +123,9 @@ async def chat(messages, tools=None, on_token=None)->LLMResponse:
           # 文本增量
           if delta.content:
               content_parts.append(delta.content)
-              emitted = True  # 已向用户展示部分内容 → 中途失败不可重试（否则重复显示）
               if on_token:
                  on_token(delta.content)
+                 emitted = True   # 已真实展示给用户 → 中途断流不可重试（否则重复显示）。注意：必须在 on_token 真正调用后才置位，on_token=None 时重试无风险
           # tool_calls 增量合并
           if getattr(delta, "tool_calls", None):
               for tc in delta.tool_calls:
