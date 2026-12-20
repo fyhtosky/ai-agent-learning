@@ -41,9 +41,19 @@ LLM 调用（llm_client）+ 工具系统（tools/）+ 上下文管理（context�
 3. tool result 应该 append 在循环里逐条回传，还是攒齐一次回传？（协议上两者都合法，想想利弊）
 4. 如果两个工具互不依赖，能并发执行吗？（进阶：asyncio.gather，对比串行的耗时差异）
 """
-
+import minagent.tools.builtin  # noqa: F401 —— 副作用导入：触发 5 个工具注册（勿删！）
 from collections.abc import Callable
+from minagent.context import trim
+from minagent.errors import MaxIterationsError
+from minagent.llm_client import gotcha, LLMResponse  # ← 带重试的调用入口，别导入裸的 chat
+from minagent.tools.registry import registry
+from minagent.config import settings
 
+system_prompt = (
+    "你是一个能调用工具的助手，擅长先调研再动手；"
+    "先探索再行动：写文件前先确认目录存在；不确定路径先列目录,"
+    "当任务完成时，直接输出最终总结。"
+)
 
 class MiniAgent:
     """一个最小但完整的 tool-use agent。"""
@@ -51,7 +61,54 @@ class MiniAgent:
     def __init__(self) -> None:
         # 🔨 初始化你需要的组件：llm client、registry（记得触发 builtin 注册）、
         # messages 历史（跨 run 保留 = 多轮对话；每轮 run 之内是循环）
-        raise NotImplementedError("Week 1 D7 的主战场")
+        self.message:list[dict]=[]
+        self.message.append({"role": "system", "content": system_prompt})
+        self._recent_calls:list[dict]=[]
 
     async def run(self, task: str, on_event: Callable | None = None) -> str:
-        raise NotImplementedError("照 docstring 里的伪代码实现")
+         def emit(event_type: str, data: dict) -> None:   # 同步函数：on_event 契约是同步回调
+             if on_event:
+                 on_event(event_type, data)
+         self.message.append({"role": "user", "content": task})
+         async def _execute_tool_calls(tool_calls) -> None:   # 闭包：捕获外层 self，不需要 self 参数
+             tools:list[dict]=[]
+             if tool_calls:
+                 for t in tool_calls:
+                     emit("tool_call",  {"name": t.name, "arguments": t.arguments})
+                     result=await registry.execute(t.name,t.arguments)
+                     emit("tool_result", {"name": t.name, "result": result})
+                     self.message.append({"role": "tool", "tool_call_id": t.id, "content": result})
+                     tools.append({
+                         "id": t.id, "type": "function",
+                         "function": {"name": t.name, "arguments": t.arguments},
+                     })
+             return tools
+
+         for round in range(settings.max_iterations):
+              emit("status",{"message":f"第{round}轮"})
+              self.message=trim(self.message)
+              response = await gotcha(self.message,
+                  tools=registry.to_openai_schemas(),
+                  on_token= lambda text:emit("token",{"text":text}))
+              self.message.append({
+                  "role": "assistant",
+                  "content": response.content,
+                  "tool_calls": [
+                      {
+                          "id": t.id, "type": "function",
+                          "function": {"name": t.name, "arguments": t.arguments},
+                      }
+                      for t in response.tool_calls
+                  ],
+              })
+              if response.has_tool_calls:
+                 await _execute_tool_calls(response.tool_calls)
+              else:
+                  content = response.content or "(模型没有返回内容)"
+                  emit("done", {"message": content})
+                  return content
+
+
+
+
+         raise MaxIterationsError(f"达到最大循环次数（{settings.max_iterations}）仍未完成")

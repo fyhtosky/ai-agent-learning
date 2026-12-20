@@ -1,0 +1,21 @@
+/* 全局样式：暗色聊天主题（与 Week1 之前的版本保持一致） */
+:root {
+  --bg: #0f1115;
+  --panel: #1a1d24;
+  --line: #2a2e37;
+  --text: #e6e9ef;
+  --dim: #8b90a0;
+  --accent: #5b9dff;
+  --tool: #3ddc97;
+  --err: #ff6b6b;
+}
+* { box-sizing: border-box; margin: 0; }
+#app { height: 100vh; display: flex; flex-direction: column; }   /* Vue 多根组件：flex 链在这里接回 */
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}

@@ -19,11 +19,54 @@
 """
 
 import asyncio
-
-
+from minagent.agent import MiniAgent
+from minagent.errors import MaxIterationsError
+_mid_stream = False   # 模块级：上一个事件是否为 token（流式打字中）
+def print_event(event_type: str, data: dict) -> None:
+    """按 docstring 的格式把事件翻译成人能看的输出（TODO: 你来填格式化逻辑）"""
+    global _mid_stream
+    if event_type == "status":
+       print(f" 🤔 {data.get('message','') } ")
+       _mid_stream = False
+       return
+    if event_type == "tool_call":
+        print(f"🔧 {data.get('name')}({data.get('arguments')}", end="")
+        _mid_stream = False
+        return
+    if event_type == "tool_result":
+        print(f"{str(data.get('result', ''))[:120]}")
+        _mid_stream = False
+        return
+    if event_type == "token":
+        print(data.get("text", ""), end="", flush=True)  # 流式：不换行 + 立即刷新
+        _mid_stream = True
+        return  # token 分支到此为止
+    if event_type == "error":
+        print(f"❌ {data.get('message', '')}")
+        _mid_stream = False
+        return
+    if event_type == "done":
+        print(f" ✅ {data.get('message', '')} + -------")
+        _mid_stream = False
+        return
+    if _mid_stream:  # 从流式切出来. → 先补换行
+        print()
+        _mid_stream = False
+    ...
 async def main() -> None:
-    # 🔨 你来实现
-    raise NotImplementedError("CLI REPL")
+    agent = MiniAgent()
+    print("MiniAgent 就绪（exit/quit 退出）")
+    while True:
+        try:
+            task = input("\n你> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not task or task.lower() in ("exit", "quit"):
+            break
+        try:
+            await agent.run(task, on_event=print_event)
+        except MaxIterationsError as e:
+            print(f"⚠️ {e}")
 
 
 if __name__ == "__main__":

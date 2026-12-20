@@ -10,17 +10,15 @@
   - 工具调用消息结构:       https://platform.openai.com/docs/guides/function-calling
 """
 import asyncio  # gotcha() 的指数退避 sleep 用（勿删：ruff 曾误判未使用）
-import os
 from dataclasses import dataclass, field
 
 import openai
-from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
-load_dotenv()
+from minagent.config import settings  # 配置统一入口：不再散落 os.getenv
 
 _client: openai.AsyncOpenAI | None = None
-MODEL = os.getenv("LLM_MODEL", "GLM-5.3-Flash")
+MODEL = settings.llm_model
 @dataclass
 class ToolCall:
     """模型发起的一次工具调用（流式增量拼装后的完整版）。"""
@@ -57,18 +55,17 @@ _RETRYABLE_ERRORS = (
 )
 
 def create_client() -> AsyncOpenAI:
+    """惰性创建并复用全局客户端；配置统一来自 minagent.config.settings"""
     global _client
-    if _client is None:#连接池复用
-      base_url = os.getenv("LLM_BASE_URL")
-      api_key = os.getenv("LLM_API_KEY")
-      if not base_url:
-         raise LLMConfigError("未检测到 LLM_BASE_URL，先 cp .env.example .env 并填地址")
-      if not api_key:
-         raise LLMConfigError("未检测到 LLM_API_KEY，先 cp .env.example .env 并填 key")
-      _client = AsyncOpenAI(
-        base_url=os.getenv("LLM_BASE_URL"),
-        api_key=os.getenv("LLM_API_KEY"),
-      )
+    if _client is None:                                 # 连接池复用：整个进程只建一次
+        if not settings.llm_base_url:
+            raise LLMConfigError("未检测到 LLM_BASE_URL，先 cp .env.example .env 并填地址")
+        if not settings.llm_api_key:
+            raise LLMConfigError("未检测到 LLM_API_KEY，先 cp .env.example .env 并填 key")
+        _client = AsyncOpenAI(
+            base_url=settings.llm_base_url,
+            api_key=settings.llm_api_key,
+        )
     return _client
 
 
