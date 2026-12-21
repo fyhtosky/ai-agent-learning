@@ -84,8 +84,8 @@ class MiniAgent:
                      })
              return tools
 
-         for round in range(settings.max_iterations):
-              emit("status",{"message":f"第{round}轮"})
+         for rou in range(settings.max_iterations):
+              emit("status",{"message":f"第{rou}轮"})
               self.message=trim(self.message)
               response = await gotcha(self.message,
                   tools=registry.to_openai_schemas(),
