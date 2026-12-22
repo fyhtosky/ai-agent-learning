@@ -48,7 +48,7 @@ class MaxIterationsError(Exception):
 # ══ 第二部分：工具的"声明端"（schema —— 由你手写）════════════════════════
 
 TOOL_SCHEMAS = [
-    # TODO: 照着 OpenAI function calling 格式，为上面 3 个函数各写一个 schema：
+    #  照着 OpenAI function calling 格式，为上面 3 个函数各写一个 schema：
     # {"type": "function", "function": {"name": ..., "description": ..., "parameters": {...JSON Schema...}}}
     # 写的时候思考：description 给谁看的？parameter 的 description 影响模型什么行为？
     # 文档：https://platform.openai.com/docs/guides/function-calling

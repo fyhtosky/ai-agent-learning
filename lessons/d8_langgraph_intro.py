@@ -37,6 +37,7 @@ llm = ChatOpenAI(
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 class AgentState(TypedDict):
+    """约定返回的数据格式 dict:{{"messages": [...]}} add_messages 按消息 id 去重合并、追加新消息"""
     messages: Annotated[list,add_messages]
 # ── ① 基本调用 + 观察消息结构 ──────────────────────────────────────────
 def step1_basic_invoke() -> None:
@@ -51,7 +52,7 @@ def step1_basic_invoke() -> None:
     print()
 
 
-# ── ② TODO：create_react_agent——框架的现成 Agent（对照 Week 1 手写循环）──
+# ── ② create_react_agent——框架的现成 Agent（对照 Week 1 手写循环）──
 # 写完思考（写进笔记）：
 #   Week 1 你手写 60 行循环跑通了"现在几点了？"，这里几行就跑通——
 #   框架替你做了什么？（提示：工具执行的错误处理/循环保护/消息管理/终止条件）
@@ -92,13 +93,16 @@ def step2_create_react_agent() -> None:
     print()
 
 
-# ── ③④ TODO：手写 StateGraph 版 + 对照验收 ─────────────────────────────
+# ── ③④ 手写 StateGraph 版 + 对照验收 ─────────────────────────────
 # 验证通过后迁入 minagent/lg_agent.py（正式版），本文件保持"实验场"定位。
 # 骨架在 kickoff 消息里：AgentState / call_llm / should_continue / 条件边 / ToolNode
 def step3_state_graph()->None:
     from datetime import datetime
 
     from langchain_core.tools import tool
+    #tool 注解的作用 把普通函数编程Tool 对象（模型可调用的工具）
+    # 自动化处理： 函数名 → 工具名；docstring → description；类型注解 → 参数 schema
+
     @tool
     def now() -> str:
         """获取当前的日期和时间。"""
@@ -123,7 +127,8 @@ def step3_state_graph()->None:
             ] + "\n[内容已截断]"  # 截断，防上下文爆炸
         return content  # 截断，防上下文爆炸
 
-    llm_with_tools = llm.bind_tools([now, read_file])  # ← 关键
+    # 把工具的schema 绑定给模型-告诉模型 这些工具可调用,返回一个新的LLM 对象包含调用工具的结果
+    llm_with_tools = llm.bind_tools([now, read_file])
     def call_llm(state:AgentState):
         response=llm_with_tools.invoke(state["messages"])
         return {"messages": [response]}
@@ -133,13 +138,16 @@ def step3_state_graph()->None:
         if getattr(last,"tool_calls",None):
             return "tools"
         return "end"
+    #创建图构造器
     builder=StateGraph(AgentState)
     builder.add_node("call_llm", call_llm)
+    #ToolNode 作用是 收到带 tool_calls 的消息 → 自动执行对应工具 → 自动生成 ToolMessage 回填
     builder.add_node("tools", ToolNode([now,read_file]))
     builder.add_edge(START,"call_llm")
     builder.add_conditional_edges("call_llm",should_continue,{"tools":"tools","end":END})
     builder.add_edge("tools","call_llm")
-    graph=builder.compile()
+    graph=builder.compile()#将收集好的节点编译成可执行图 才可以执行invoke
+    #图开始流转：call_llm → 条件拦截 → tools → call_llm → … → END
     result=graph.invoke( {"messages": [{"role": "user", "content": "现在几点了？,查看一下README.md 文档"}]})
     print("── ② step3_state_graph ──")
     for m in result["messages"]:
@@ -148,7 +156,7 @@ def step3_state_graph()->None:
 
 
 if __name__ == "__main__":
-    # step1_basic_invoke()
+    step1_basic_invoke()
     # TODO: 完成 step2 后取消注释
-    # step2_create_react_agent()
+    step2_create_react_agent()
     step3_state_graph()
