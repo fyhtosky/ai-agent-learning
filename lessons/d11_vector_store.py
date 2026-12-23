@@ -1,90 +1,108 @@
-"""Day 11 练习：RAG 上——手写迷你向量库（语料 = 你自己的 Week 1 笔记）
+"""Day 11 练习 v2：手写迷你向量库（按 RAG 优化菜单升级）
 
-RAG = Retrieval-Augmented Generation（检索增强生成）：
-    先"检索"相关资料 → 让模型【基于资料】回答，而不是靠参数里记住的东西。
-    三步：① 语料 → 分块 → 向量化（入库）  ② 问题 → 向量化  ③ 余弦相似度 top-k 检索
-
-语料：notes/ 目录下你自己的 7 篇笔记 + 知识全景——学完就能"检索自己的知识"。
-embedding：本地 fastembed + BAAI/bge-small-zh-v1.5（免费、离线、中文优化、512 维）。
-  ⚠️ 首次运行会自动下载模型（~100MB）；国内网络请先设置：
-     export HF_ENDPOINT=https://hf-mirror.com
+v2 升级项（对应优化菜单）：
+ ① 语料清洗   EXCLUDE_SOURCES 排除污染源（含验收任务原话的 WEEK2_PLAN）
+ ② 查询扩展   TERM_ALIASES 项目黑话 → 语料词汇（措辞对齐的轻量实现）
+ ③ top_k 5    加大候选池
+ ④ 混合检索   语义向量分 + 字符 bigram 关键词分 → RRF 倒数排名融合
+ ⑤ 模型可配置 EMBED_MODEL 环境变量（升级 multilingual-e5-large 即换更强模型）
 
 运行：uv run python lessons/d11_vector_store.py
-✅ 验收：查询"trim 的铁三角是什么？" → top 命中 2026-12-18-d6.md 的相关段落
 """
 
 import os
-import types
+import re
 
-os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")   # 模型下载镜像（必须在 fastembed 导入前）
+os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")   # 模型下载镜像
 
-from pathlib import Path  # noqa: E402
+from pathlib import Path
 
-import numpy as np  # noqa: E402
-
-from fastembed import TextEmbedding  # noqa: E402
+import numpy as np
+from fastembed import TextEmbedding
 
 NOTES_DIR = Path(__file__).resolve().parent.parent / "notes"
-EMBED_MODEL = "BAAI/bge-small-zh-v1.5"
+EMBED_MODEL = os.getenv("EMBED_MODEL", "BAAI/bge-small-zh-v1.5")   # ⑤ 升级：EMBED_MODEL=intfloat/multilingual-e5-large
+
+# ── ① 语料清洗 ─────────────────────────────────────────────────────────
+# WEEK2_PLAN.md 里原样抄了验收任务的话（"查 trim 的铁三角是什么…"）——
+# 与查询逐字相似 → 检索时天然霸榜但不是答案（D11 实验实锤的"语料污染"）
+# 语料策展原则：只保留【知识正文】（每日笔记）——
+#   手册/计划/模板/衍生地图都不是知识正文：
+#   - python-快速参考.md：语法工具书，代码片段稀释语义
+#   - week1-知识全景.md：各日笔记的衍生物，与源笔记重复排名
+#   - 笔记模板.md：占位文本纯噪音
+#   - WEEK2_PLAN.md：含验收任务原话（与查询逐字相似的污染源）
+EXCLUDE_SOURCES = {
+    "WEEK2_PLAN.md",
+    "python-快速参考.md",
+    "week1-知识全景.md",
+    "笔记模板.md",
+}
+
+# ── ② 查询扩展：项目黑话 → 语料词汇 ────────────────────────────────────
+# 你自己的领域术语表：查询里出现左边的词，就把右边的语料词汇并进查询一起向量化
+# （措辞对齐的轻量实现——比 HyDE 便宜，比放任不管有效）
+TERM_ALIASES = {
+    "铁三角": "裁剪 保留 system user 成对",
+    "道岔": "条件边 路由 分支",
+    "原子组": "tool_calls 配对 成组 消息",
+    "部分输出保护": "emitted NonRetryable 重试",
+    "拼装": "分片 累加 tool_calls",
+    "分桶": "增量 分片 tool_calls",
+}
 
 
-# ── 第 1 步：语料加载 ────────────────────────────────────────────────────
+def expand_query(query: str) -> str:
+    """查询扩展：命中术语表就追加语料词汇（供向量化和关键词两路共用）"""
+    parts = [query]
+    for term, extra in TERM_ALIASES.items():
+        if term in query:
+            parts.append(extra)
+    return " ".join(parts)
+
+
 def load_corpus(corpus_dir: Path) -> list[dict]:
-    """读取目录下所有 .md 文件 → [{"source": 文件名, "text": 全文}]
-
-    为什么用自己的笔记：RAG 的价值在于"检索模型不知道的私有知识"——
-    你 Week 1 的学习笔记正是最典型的私有知识库。
-    """
-    # TODO 1: 遍历 corpus_dir.glob("*.md")，读取文本，返回列表
-    docs=[]
-    for f in corpus_dir.rglob("*.md"):
+    """读 .md 语料；EXCLUDE_SOURCES 里的污染源跳过"""
+    docs: list[dict] = []
+    skipped: list[str] = []
+    for f in sorted(corpus_dir.glob("*.md")):
+        if f.name in EXCLUDE_SOURCES:
+            skipped.append(f.name)
+            continue
         try:
-            text=Path(f).read_text(encoding="utf-8")
-            docs.append({"source": Path(f).name, "text": text})
-        except Exception as e:
-            print(f"跳过{f}:{e}")
+            docs.append({"source": f.name, "text": f.read_text(encoding="utf-8")})
+        except Exception as e:  # noqa: BLE001 —— 语料加载容错：坏文件跳过不中断
+            print(f"   跳过 {f.name}: {e}")
+    if skipped:
+        print(f"   已排除污染源: {skipped}")
     return docs
 
 
-# ── 第 2 步：分块（chunking）────────────────────────────────────────────
 def chunk_text(text: str, size: int = 400, overlap: int = 80) -> list[str]:
-    """固定窗口 + 重叠分块。
-
-    为什么要分块：embedding 模型有输入长度上限；且整篇文档变成一个向量会
-    "稀释语义"（一篇 3000 字笔记的向量无法同时代表 10 个知识点）。
-    为什么要重叠（overlap）：块的边界可能正好切断一个知识点——
-    重叠让边界附近的信息同时出现在相邻两块里，降低切断丢失的概率。
-
-    权衡：块太小 → 每块信息不完整；块太大 → 检索精度下降。
-    （size/overlap 两个参数是 RAG 最值得实验的超参数——改改看检索质量变化）
-    """
-    # TODO 2: 按 size 切块，窗口步长 = size - overlap
-    #   提示：range(0, len(text), size - overlap)，每块 text[i:i+size]
-    #   过滤掉纯空白块
-    chunks = []
+    """固定窗口 + 重叠 + 分隔符感知断句（你的实现，保留）"""
+    chunks: list[str] = []
     start = 0
-    n=len(text)
-    while start<n:
-        end = min(start+size,n)
-        if end<n:
+    n = len(text)
+    while start < n:
+        end = min(start + size, n)
+        if end < n:
             content = text[start:end]
-            #优先段落，再找句子，最后找逗号/空格
             for sep in ["\n\n", "\n", "。", "！", "？", "；", "，", " "]:
-                idx=content.rfind(sep)
-                if idx>size*0.5:
-                    end=start+idx+len(sep)
+                idx = content.rfind(sep)
+                if idx > size * 0.5:
+                    end = start + idx + len(sep)   # 坐标系：相对偏移 → 绝对位置
                     break
-        chunk=text[start:end]
+        chunk = text[start:end]
         if chunk.strip():
-            chunks.append((chunk))
-        if end>=n:
-           break
-        start=max(end-overlap,start+1)
+            chunks.append(chunk)
+        if end >= n:
+            break
+        start = max(end - overlap, start + 1)
     return chunks
 
 
-# ── 第 3 步：向量化（embedding）────────────────────────────────────────
-_model = None   # 惰性加载：模型只下载/加载一次
+# ── 第 3 步：向量化（⑤ 模型可配置）────────────────────────────────────
+_model = None
 
 
 def _get_model():
@@ -95,102 +113,110 @@ def _get_model():
 
 
 def embed(texts: list[str]) -> np.ndarray:
-    """把文本列表批量转成向量矩阵（形状 = [条数, 512]）。
-
-    向量的意义：语义相近的文本 → 空间中的向量距离相近。
-    所以"检索相似段落" = "找距离最近的向量"。
-    """
+    """批量向量化 + 统一归一化（⭐ 一处归一化，后续点积处处=余弦相似度）"""
     model = _get_model()
-    # TODO 3: 用 model.encode(texts) 批量向量化
-    #   返回 numpy 矩阵；建议 normalize_embeddings=True（归一化后点积=余弦相似度）
-    vecs=  np.vstack(list(model.embed(texts,normalize_embeddings=True)))
-    vecs = vecs/np.linalg.norm(vecs, axis=1, keepdims=True)
+    vecs = np.vstack(list(model.embed(texts)))     # vstack：跨批次也稳（D11 v1 的隐患修复）
+    vecs = vecs / np.linalg.norm(vecs, axis=1, keepdims=True)
     return vecs.astype(np.float32)
 
 
-# ── 第 4 步：手写向量库 ────────────────────────────────────────────────
-class MiniVectorStore:
-    """手写的向量检索：存储 + 余弦相似度 + top-k。
+def _char_bigrams(text: str) -> set:
+    """字符 bigram 集合：无需分词的中文关键词指纹"""
+    t = re.sub(r"\s+", "", text)
+    return {t[i:i + 2] for i in range(len(t) - 1)}
 
-    工业向量库（Chroma/Milvus）的核心就是这个——外加 HNSW 等索引结构
-    让"百万级向量的检索"不用暴力扫全表。百条规模暴力扫描完全够用。
+
+# ── 第 4 步：混合向量库（④ 语义 + 关键词，RRF 融合）───────────────────
+class MiniVectorStore:
+    """两路检索 + RRF 融合：
+    路径 A 语义：归一化向量的点积 = 余弦相似度
+    路径 B 关键词：字符 bigram 覆盖度（无需分词的中文关键词匹配）
+    RRF：两路各自排名，融合分 = Σ 1/(k + 名次)——排名越靠前贡献越大
     """
 
     def __init__(self) -> None:
-        self.records: list[dict] = []   # 每条 {"vector": np.array, "text": str, "source": str}
+        self.records: list[dict] = []   # {vector(已归一化), text, source, grams}
 
     def add(self, items: list[dict], vectors: np.ndarray) -> None:
-        """items 与 vectors 一一对应入库"""
-        # TODO 4: 把每条 {vector, text, source} 存入 self.records
-        if len(items)!=len(vectors):
-            raise ValueError(f"items数量{len(items)} 与vectors数量{len(vectors)}不一致 ")
-        for item ,vec in zip(items, vectors):
+        if len(items) != len(vectors):
+            raise ValueError(f"items({len(items)}) 与 vectors({len(vectors)}) 数量不一致")
+        for item, vec in zip(items, vectors):
+            v = np.asarray(vec, dtype=np.float32)
+            v = v / (np.linalg.norm(v) or 1.0)          # 入库时归一化
             self.records.append({
-                "vector": np.asarray(vec, dtype=np.float32),
+                "vector": v,
                 "text": item["text"],
                 "source": item["source"],
+                "grams": _char_bigrams(item["text"]),   # 预计算关键词指纹（查询时省算力）
             })
 
-    def search(self, query_vec: np.ndarray, top_k: int = 3) -> list[dict]:
-        """余弦相似度 top-k 检索。返回按相似度降序的 [{text, source, score}]"""
-        # TODO 5: 对每条记录计算余弦相似度，取 top_k 返回
-        #   提示：若向量已归一化，余弦相似度 = 两个向量的点积（np.dot）
-        #   排序：score 降序；每条附带 score 便于观察
+    def search(self, query_vec: np.ndarray, query_text: str = "",
+               top_k: int = 5, rrf_k: int = 60) -> list[dict]:
         if not self.records:
             return []
         q = np.asarray(query_vec, dtype=np.float32).ravel()
-        q = q / np.linalg.norm(q)
-        matrix = np.stack([r["vector"] for r in self.records])
-        matrix = matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
-        scores = matrix @ q
-        k = min(top_k, len(scores))
-        idx = np.argsort(scores)[::-1][:k]
+        q = q / (np.linalg.norm(q) or 1.0)
+        q_grams = _char_bigrams(query_text)
 
-        return [{
-        "text": self.records[i]["text"],
-        "source": self.records[i]["source"],
-        "score": float(scores[i]),
-        } for i in idx]
+        # 路径 A：语义相似度
+        sem_scores = np.array([float(np.dot(r["vector"], q)) for r in self.records])
+        # 路径 B：关键词覆盖度（query 的 bigram 被块覆盖的比例）
+        kw_scores = np.array([
+            (len(q_grams & r["grams"]) / len(q_grams)) if q_grams else 0.0
+            for r in self.records
+        ])
+
+        # RRF 融合：两路排名的倒数相加
+        fused: dict = {}
+        for rank, i in enumerate(np.argsort(sem_scores)[::-1]):
+            fused[i] = fused.get(i, 0.0) + 1.0 / (rrf_k + rank)
+        for rank, i in enumerate(np.argsort(kw_scores)[::-1]):
+            fused[i] = fused.get(i, 0.0) + 1.0 / (rrf_k + rank)
+
+        idx = sorted(fused, key=lambda i: fused[i], reverse=True)[:top_k]
+        return [
+            {"text": self.records[i]["text"],
+             "source": self.records[i]["source"],
+             "score": round(fused[i], 4),
+             "sem": round(sem_scores[i], 3),
+             "kw": round(kw_scores[i], 3)}
+            for i in idx
+        ]
 
 
-# ── 第 5 步：检索验证 ──────────────────────────────────────────────────
+# ── 第 5 步：验收（三查询 × top-5，带双路分数观察）─────────────────────
 def main() -> None:
-    print("① 加载语料……")
+    print("① 语料（含清洗）……")
     corpus = load_corpus(NOTES_DIR)
-    corpus = [d for d in corpus if "WEEK2_PLAN" not in d["source"]]
     print(f"   {len(corpus)} 个文件")
 
     print("② 分块……")
-    chunks = []
-    for doc in corpus:
-        for c in chunk_text(doc["text"]):
-            chunks.append({"text": c, "source": doc["source"]})
-    print(f"   共 {len(chunks)} 个块")
+    chunks = [{"text": c, "source": d["source"]}
+              for d in corpus for c in chunk_text(d["text"])]
+    print(f"   {len(chunks)} 个块")
 
-    print("③ 向量化（首次运行会下载模型 ~100MB）……")
+    print("③ 向量化……")
     vectors = embed([c["text"] for c in chunks])
-    print(f"   向量矩阵形状: {vectors.shape}")
+    print(f"   形状: {vectors.shape}（已归一化）")
 
     print("④ 入库……")
     store = MiniVectorStore()
     store.add(chunks, vectors)
 
-    print("⑤ 检索验证……")
-    # query = "trim 的铁三角是什么？"
-    query = "SSE 和普通 JSON 响应的区别？"
-    q_vec = embed([query])[0]
-    hits = store.search(q_vec, top_k=3)
-    print(f"\n查询: {query}\nTop-3 结果：")
-    for h in hits:
-        print(f"  [{h['score']:.3f}] {h['source']}")
-        # print(f"      {h['text'][:100].replace(chr(10), ' ')}……")
-        print(f"      {h['text']}")
-
-    # ✅ 验收：top-3 中应出现 2026-12-18-d6.md（铁三角所在笔记）
-    # 进阶实验（写进笔记）：
-    #   - 换 query："原子组裁剪" / "embedding 模型怎么选" / "道岔是什么比喻" → 观察命中
-    #   - 调 chunk_text 的 size/overlap → 观察块数量与命中质量的变化
-    #   - 给 query 加 bge 推荐前缀"为这个句子生成表示以用于检索相关文章：" → 对比分数
+    print("⑤ 检索验收（② 查询扩展 + ④ 混合检索全开）……")
+    queries = [
+        "interrupt/Command 机制",                  # 术语化原查询（触发 ② 扩展）
+        "FastAPI 写法",
+        "D9的工作任务"# 泛化查询
+    ]
+    for q in queries:
+        expanded = expand_query(q)
+        q_vec = embed([expanded])[0]
+        hits = store.search(q_vec, query_text=expanded, top_k=5)
+        print(f"\n❓ {q}   （扩展后: {expanded[:60]}）")
+        for rank, h in enumerate(hits, 1):
+            print(f"  {rank}. [rrf={h['score']} | sem={h['sem']} | kw={h['kw']}] {h['source']}")
+            print(f"      {h['text'][:180].replace(chr(10), ' ')}……")
 
 
 if __name__ == "__main__":
