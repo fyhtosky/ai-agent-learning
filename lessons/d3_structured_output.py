@@ -15,7 +15,6 @@ from openai import OpenAI
 from pydantic import BaseModel, Field, ValidationError
 
 load_dotenv()
-client = OpenAI(base_url=os.getenv("LLM_BASE_URL"), api_key=os.getenv("LLM_API_KEY"))
 MODEL = os.getenv("LLM_MODEL", "GLM-5.3-Flash")
 
 
@@ -35,6 +34,13 @@ class Resume(BaseModel):
 
 class ExtractError(Exception):
     """简历抽取在重试用尽后仍失败"""
+
+def create_llm()->OpenAI:
+    client = OpenAI(
+        base_url=os.getenv("LLM_BASE_URL"),
+        api_key=os.getenv("LLM_API_KEY")
+    )
+    return client
 def _build_system_prompt()->str:
     schema=Resume.model_json_schema()
     return (
@@ -67,10 +73,10 @@ def extract_resume(text: str, max_retries: int = 2) -> Resume:
     ]
     last_error:Exception | None=None
     for attempt in range(max_retries):
-        resp=client.chat.completions.create(
+        resp=create_llm().chat.completions.create(
             model=MODEL,
             messages=prompt,
-            temperature=0
+            temperature=0.2
         )
         raw = resp.choices[0].message.content or ""
         try:
