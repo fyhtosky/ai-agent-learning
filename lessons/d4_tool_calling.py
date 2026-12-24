@@ -88,7 +88,7 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "read_file",
             "strict": True,
-            "description": "根据提供的文档名称，找到文档路径，读取对应的文档内容.",
+            "description": "直接读路径，返回对应的文档内容.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -131,6 +131,8 @@ def run_agent_task(user_message: str, max_iterations: int = 8) -> str:
                  {"role": "user", "content": user_message}]
     for index in range(max_iterations):
         print(f"── 第 {index + 1} 轮 ──")
+        for m in prompts:
+          print(f"上下文：{m}")
         resp = client.chat.completions.create(model=MODEL, messages=prompts, tools=TOOL_SCHEMAS)
         msg = resp.choices[0].message
         prompts.append(msg)
