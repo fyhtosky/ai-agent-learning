@@ -183,6 +183,11 @@ async def web_search(query:str)->str:
     return json.dumps(payload,ensure_ascii=False,indent=2)
 
 
+@registry.tool
+def broken_tool(dummy: str) -> str:
+    """一个总是失败的测试工具（用于验证重复调用检测）。实验后可重新注释。"""
+    return "ERROR: 故意失败（测试用）"
+
 # 🔨 收尾：def register_all() -> None
 #   逐个把上面工具用 @registry.tool 注册（或在定义处直接装饰），并写一个 __main__ 自测块：
 #   python -m minagent.tools.builtin  →  打印 registry.to_openai_schemas()，
