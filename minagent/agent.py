@@ -72,7 +72,6 @@ class MiniAgent:
             on_event(event_type, data)
 
     async def _execute_tool_calls(self, tool_calls, on_event: Callable | None = None) -> None:  # 方法：self 隐式传入
-        tools: list[dict] = []
         if tool_calls:
             for t in tool_calls:
                 self.emit("tool_call", {"name": t.name, "arguments": t.arguments}, on_event)
@@ -95,17 +94,13 @@ class MiniAgent:
                                     "结果不会改变。请分析无效的原因，换一种方法或参数完成任务。"),
                     })
                     self._recent_calls.clear()
-                tools.append({
-                    "id": t.id, "type": "function",
-                    "function": {"name": t.name, "arguments": t.arguments},
-                })
-        return tools
+
     async def run(self, task: str, on_event: Callable | None = None) -> str:
          self.message.append({"role": "user", "content": task})
 
          for rou in range(settings.max_iterations):
               self.emit("status", {"message": f"第{rou}轮"}, on_event)
-              self.message=trim(self.message)
+              self.message=trim(self.message)#开始之前上下文预压缩
               response = await gotcha(self.message,
                   tools=registry.to_openai_schemas(),
                   on_token=lambda text: self.emit("token", {"text": text}, on_event))
