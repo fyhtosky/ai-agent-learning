@@ -19,11 +19,14 @@ import asyncio
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 项目根（lessons 引导惯例）
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 项目根（lessons 引导惯例——必须在 minagent 导入之前）
 
-import os  # noqa: E402
+import os
+from typing import TypedDict
 
-from dotenv import load_dotenv  # noqa: E402
+from dotenv import load_dotenv
+
+from minagent.rag import search_notes
 
 load_dotenv()
 
@@ -40,11 +43,16 @@ async def mode_a() -> None:
     result = await agent.run(QUESTION + SHOW_REFERENCE)
     print("最终回答:", (result or "")[:500])
 
+class RAGState(TypedDict):
+    question: str
+    contexts: list[dict]
+    answer: str
+
 
 # ── 模式 B：管线 RAG（先检索后生成，确定性流程）──────────────────────────
 async def mode_b() -> None:
     from langchain_openai import ChatOpenAI
-    from langgraph.graph import StateGraph, START, END
+    from langgraph.graph import END, START, StateGraph
 
     llm = ChatOpenAI(
         model=os.getenv("LLM_MODEL", "GLM-5.3-Flash"),
@@ -61,7 +69,36 @@ async def mode_b() -> None:
     #   提示：llm.invoke(构造好的 prompt) → {"answer": ...}
     # TODO 4: StateGraph 串成线性管线（retrieve → generate → END）并 invoke
 
-    raise NotImplementedError("模式 B：管线 RAG（TODO 1-4）")
+    print("── 模式 B：管线 RAG(先检索后生成，确定性流程）──")
+    def retrieve(state: RAGState):
+        results=search_notes(state["question"])
+        return {"contexts": results}
+    def generate(state: RAGState):
+        results=state["contexts"]
+        # 把检索结果格式化成带编号和来源的上下文块
+        context_text = "\n\n".join(
+            f"[{i + 1}] 来源：{c.get('source', '未知')}\n{c.get('text', c)}"
+                for i, c in enumerate(results)
+        )
+        prompt = (
+            "请基于以下资料回答问题，并用 [编号] 标注来源。"
+            "资料不足时明确说明，不要编造。\n\n"
+            f"资料：\n{context_text}\n\n"
+            f"问题：{state['question']}\n\n答案："
+        )
+        answer = llm.invoke(prompt)
+        if hasattr(answer, "content"):
+            answer = answer.content
+        return {"answer": answer}
+    builder = StateGraph(RAGState)
+    builder.add_node("retrieve", retrieve)
+    builder.add_node("generate", generate)
+    builder.add_edge(START, "retrieve")
+    builder.add_edge("retrieve", "generate")
+    builder.add_edge("generate", END)
+    graph=builder.compile()
+    result=graph.invoke({"question": QUESTION})
+    print(result["answer"])
 
 
 async def main() -> None:
@@ -69,7 +106,7 @@ async def main() -> None:
     if mode in ("a", "both"):
         await mode_a()
     if mode in ("b", "both"):
-        print()
+        print("mode_b\n\n")
         await mode_b()
 
 
