@@ -23,6 +23,9 @@ NOTES_DIR = Path(__file__).resolve().parent.parent / "notes"
 EMBED_MODEL = os.getenv("EMBED_MODEL", "BAAI/bge-small-zh-v1.5")
 CHUNK_SIZE, CHUNK_OVERLAP = 400, 80
 TOP_K = 5
+# ⚠️ 模型缓存持久化：fastembed 默认缓存在系统临时目录（/var/folders/.../T），
+# macOS 每 3 天自动清理 → 模型反复重新下载。改到项目内持久目录根治。
+MODELS_DIR = Path(__file__).resolve().parent.parent / ".models"
 
 # 语料策展：只保留知识正文（每日笔记）。
 # 依据（2026-12-23 实验）：手册稀释语义、衍生物与源重复排名、模板纯噪音、
@@ -106,7 +109,7 @@ _model = None
 def _get_model():
     global _model
     if _model is None:
-        _model = TextEmbedding(EMBED_MODEL)
+        _model = TextEmbedding(EMBED_MODEL, cache_dir=str(MODELS_DIR))
     return _model
 
 
