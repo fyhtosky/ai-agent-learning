@@ -1,19 +1,43 @@
-# MiniAgent — 从零手写的 Tool-Use Agent（无框架）
+# MiniAgent — 从零手写 → LangGraph 重构 → RAG 知识增强（两周进化史）
 
-> 不借助 LangChain/LangGraph，纯手写实现 agent 循环、工具系统、上下文管理与流式交互。
-> 目标：彻底搞懂"框架到底帮你做了什么"——这是 Agent 岗面试的第一道分水岭。
-> **Week 1 已完成并全量验证**：多轮工具调用、并行执行、上下文裁剪、重试与部分输出保护、SSE 直播。
+> 不借助框架从零手写 Agent 循环，再用 LangGraph 重构，加上 RAG 知识增强和评估体系。
+> 目标：**先手写再重构**——既能说清框架每一层在替你做什么，又能拿出一手写的循环对照，
+> 这是 Agent 岗面试里最能证明深度的方式。
+> **两周全部完成并验证**：Week 1 手写版全链路 ✅ ｜ Week 2 LangGraph 重构 + RAG + 评估 ✅
+
+## 两周进化史
+
+```
+Week 1（手写原理）
+  D1 FastAPI+SSE → D2 LLM API → D3 自修复 → D4 工具循环
+  → D5 registry+客户端 → D6 内置工具+上下文 → D7 终极组装（手写 MiniAgent）
+
+Week 2（框架重构 + 知识增强）
+  D8 LangGraph 三种姿势 → D9 checkpointer 持久化 → D10 interrupt 人工审批
+  → D11 手写向量库 → D12 RAG 接入 Agent → D13 评估体系 → D14 收官发布
+```
 
 ## 功能特性
 
-- 🔧 **7 个工具**：读/写文件、目录探索、Shell 执行（危险命令拦截 + 超时强杀）、网页搜索（mock）、危险检测
-- 🔁 **Agent 循环**：多轮"调用工具 → 结果回填 → 再决策"，直到模型自主收尾；轮数保护 + 重复调用检测
-- 📦 **schema 自动生成**：`@registry.tool` 装饰器从函数签名 + 类型注解 + docstring 自动生成工具协议
-- 🛡️ **防御性执行**：工具的任何错误转为字符串回传给模型（错误 = 环境反馈，模型自修，不杀死循环）
-- ✂️ **上下文管理**：token 估算 + 原子组裁剪（tool_calls 与结果成对，永不拆散）+ 超大结果占位降级
-- 🔁 **重试机制**：网络/429 指数退避；**部分输出保护**（已展示给用户的内容失败后不重试，防重复显示）
-- 📡 **SSE 直播**：思考/工具调用/结果/回答全过程流式推送，Vue 3 前端实时渲染
-- 🧪 **可验证**：每个模块自带断言自测；失败路径用测试替身确定性触发
+### 核心（Week 1 手写 + Week 2 重构）
+
+- 🔁 **Agent 循环双实现**：纯 Python 手写版（agent.py）+ LangGraph 实验版（lessons/d8）——两种姿势都跑通
+- 🔧 **7+1 个工具**：读/写文件、目录探索、Shell 执行（危险拦截+超时强杀）、网页搜索（mock）、**学习笔记检索（RAG）**、重复调用检测
+- 📦 **schema 自动生成**：`@registry.tool` 从函数签名 + 类型注解 + docstring 自动生成工具协议
+- 🛡️ **防御性执行**：工具错误转为字符串回传给模型（错误 = 环境反馈，模型自修，不杀死循环）
+- ✂️ **上下文管理**：token 估算 + 原子组裁剪（tool_calls 与结果永不拆散）+ 超大结果占位降级
+- 🔁 **重试 + 部分输出保护**：指数退避；已展示给用户的内容失败后不重试（防重复显示）
+- 📡 **SSE 直播**：全过程流式推送，Vue 3 前端实时渲染
+
+### Week 2 新增
+
+- 💾 **checkpointer 持久化**：跨进程恢复记忆（MemorySaver/SqliteSaver）+ thread_id 会话隔离
+- ✋ **interrupt 人工审批**：危险操作暂停等人类决策（可编程审批 vs 黑名单硬拦截）
+- 🚫 **重复调用检测**：连续 3 次相同 (工具名, 参数) → 注入提醒让模型换策略（防死循环守卫）
+- 🔍 **RAG 知识检索**：手写迷你向量库（语义 + 字符 bigram 关键词双路 + RRF 混合）+ 语料策展 + 查询扩展
+- 🌐 **双模式 RAG 接入**：agentic（模型自主检索）vs 管线（确定性先检索后生成）
+- 📊 **评估体系**：22 题评估集（事实/机制/对比/边界四题型）+ LLM-as-judge 三维度打分 + 检索命中判定
+- 🗂️ **报告管理**：历史归档（时间戳改名）+ 最新报告固定路径
 
 ## 架构
 
@@ -29,7 +53,7 @@ FastAPI server.py ──asyncio.Queue 桥接──> MiniAgent.run()  (agent.py)
              (流式/重试/增量拼装)      (估算/分组/裁剪/配对)    (schema 自动生成/防御执行)
                         │                   │                   │
                         ▼                   ▼                   ▼
-                 GLM API (推理模型)      messages 剧本        builtin 五工具
+                 GLM API (推理模型)      messages 剧本     builtin 工具 + retrieve_notes(RAG)
                                                              (run_shell 安全拦截)
 ```
 
@@ -50,23 +74,34 @@ week1-minagent/
 ├── minagent/                     # Python 后端
 │   ├── agent.py                  # ★ Agent 循环（trim → gotcha → 工具执行 → 回填 → 收尾）
 │   ├── llm_client.py             # LLM 客户端（流式/tool_calls 拼装/重试退避/部分输出保护）
+│   ├── rag.py                    # ★ RAG 检索模块（语料策展/查询扩展/混合检索/retrieve_notes 工具）
 │   ├── tools/
 │   │   ├── registry.py           # @tool 装饰器 + schema 自动生成 + 防御性执行
-│   │   └── builtin.py            # 5 个内置工具（read/write/list/shell/search）
+│   │   └── builtin.py            # 内置工具（read/write/list/shell/search/broken_tool 实验）
 │   ├── context.py                # token 估算 + 原子组分组 + trim + 配对安全网
 │   ├── server.py                 # FastAPI + SSE（asyncio.Queue 桥接）+ 静态托管
 │   ├── cli.py                    # 终端 REPL
 │   ├── config.py                 # 配置中心（.env 锚定，CWD 无关）
 │   └── errors.py                 # 错误语义（可重试/不可重试/循环保护）
-├── lessons/                      # D1-D4 每日练习（自包含脚本）
+├── lessons/                      # D1-D13 每日练习（自包含脚本）
 │   ├── d1_fastapi_basics.py      # FastAPI + SSE
 │   ├── d2_llm_api.py             # LLM API：调用/流式/usage/成本
 │   ├── d3_structured_output.py   # 结构化输出 + 失败自修复
 │   ├── d4_tool_calling.py        # 手写 schema + 手写工具循环
-│   └── exp_memory.py             # 实验：LLM 无状态五轮对照证明
+│   ├── exp_memory.py             # 实验：LLM 无状态五轮对照证明
+│   ├── d8_langgraph_intro.py     # LangGraph 入门（三种姿势）
+│   ├── d9_checkpoint.py          # checkpointer 持久化（四场景）
+│   ├── d10_interrupt.py          # interrupt 人工审批（四场景）
+│   ├── d11_vector_store.py       # 手写向量库（v2 混合检索）
+│   ├── d12_rag_modes.py          # RAG 接入 Agent 双模式
+│   ├── d13_evaluate.py           # 评估跑批（22 题）
+│   └── eval_set.json             # 22 题评估集（四题型 + 标准答案）
 ├── demo-todo/                    # 终极验收产物（Agent 自主生成的前端 TODO 应用）
-├── notes/                        # 7 篇学习笔记
-│   └── week1-知识全景.md          # ★ 全周知识地图 + 30 道面试自问答
+├── notes/                        # 学习笔记
+│   ├── week1-知识全景.md          # ★ Week 1 知识地图 + 30 道面试自问答
+│   ├── week2-知识全景.md          # ★ Week 2 知识地图（LangGraph/RAG/评估）
+│   └── 2026-12-XX-dN.md          # 每日笔记（D1-D13）
+├── lessons/eval_report.md        # ★ RAG 质量评估报告（D13 产出）
 ├── .env.example                  # 配置模板（真实 .env 不入库）
 ├── pyproject.toml / uv.lock
 └── README.md
@@ -137,7 +172,9 @@ cd frontend && npm run build     # 构建通过 = 语法/依赖无误
 
 另有 `GET /api/health` 健康检查。
 
-## 实现过程（D1-D7）
+## 实现过程（D1-D14，两周）
+
+### Week 1（手写原理）
 
 | 天 | 交付 | 关键产出 |
 |---|---|---|
@@ -149,7 +186,32 @@ cd frontend && npm run build     # 构建通过 = 语法/依赖无误
 | D6 | 内置工具 + 上下文管理 | 安全三层 / 原子组裁剪 / 配对安全网 |
 | D7 | 终极组装 + Vue 3 工程 | 三层缝合 / SSE 直播 / 前后端分离 |
 
-📖 完整知识地图（含 30 道面试自问答）见 [`notes/week1-知识全景.md`](notes/week1-知识全景.md)。
+📖 Week 1 知识地图见 [`notes/week1-知识全景.md`](notes/week1-知识全景.md)。
+
+### Week 2（LangGraph 重构 + RAG）
+
+| 天 | 交付 | 关键产出 |
+|---|---|---|
+| D8 | LangGraph 三种姿势 | create_agent / 手写 StateGraph / 概念映射表 |
+| D9 | checkpointer 持久化 | 跨进程恢复记忆实证 / thread_id 会话隔离 |
+| D10 | interrupt 人工审批 | 节点重跑语义 / 副作用探针 / 重复调用检测 |
+| D11 | 手写向量库 | embedding 原理 / 语料策展 / 八查询评估 |
+| D12 | RAG 接入 Agent 双模式 | agentic 自主检索实证 / 管线确定性 / 引用溯源 |
+| D13 | 评估体系 | 22 题评估集 + LLM-as-judge + **评估体系盲区发现** |
+| D14 | 收官发布 | 本 README / 知识地图 / 录屏 / merge |
+
+📖 Week 2 知识地图见 [`notes/week2-知识全景.md`](notes/week2-知识全景.md)。
+
+## ⭐ 评估结果（D13 产出，22 题全量）
+
+| 维度 | 分数 | 判定 |
+|---|---|---|
+| 忠实度 | 4.91/5 | 零编造（3 题轻微推测扣 1 分） |
+| 相关性 | 5.00/5 | 满分 |
+| 完整性 | 4.59/5 | 要点覆盖良好 |
+| 检索命中率 | 68% (15/22) | 扣除 3 道边界题（判定方法不适用）后实际覆盖良好 |
+
+完整报告见 [`lessons/eval_report.md`](lessons/eval_report.md)（逐题明细含 judge 理由）。
 
 ## ⭐ 终极验收（已通过）
 
@@ -166,9 +228,22 @@ Agent 自主完成：**探索目录 → 写入三个文件 → 逐个回读验�
 
 ## 面试预警：这个项目会被问什么
 
+### Agent 循环与协议
 - 你的 agent 循环伪代码长什么样？（必须脱口而出）
 - 流式响应里 tool_calls 是怎么拼装的？（index 分桶、id/name 赋值、arguments 累加）
 - 工具执行报错你怎么处理？为什么抛给模型而不是直接失败？
 - 上下文超限怎么处理？裁剪时 tool_calls 的成对关系怎么保证？
 - 已输出一半的内容失败了，为什么不能重试？（部分输出保护）
 - 如果不用框架重写你要多久？（答：一周，然后反手讲你踩过的坑）
+
+### LangGraph 与 RAG
+- 手写循环和 LangGraph 的 StateGraph 有什么区别？（编排声明式化/reducer/条件边）
+- checkpointer 的价值？跨进程恢复怎么实现的？
+- interrupt 和黑名单拦截的区别？（可编程审批 vs 硬拦截）
+- resume 后节点怎么执行？（从头重跑→副作用 placement）
+- embedding 模型和 LLM 有什么区别？（Encoder vs Decoder/对比学习/RAG 分工）
+- RAG 检索不准怎么排查？（语料污染/词汇对齐/混合检索——D11 三课题）
+- 语料策展的权衡？（去重 vs 术语载体保留；判定标准=唯一载体）
+- agentic RAG 和管线 RAG 怎么选？（自主 vs 确定；生产=混合）
+- 怎么评估 RAG 质量？（三维度 LLM-as-judge + 检索命中 + 边界题诚实拒绝判定）
+- 评估体系怎么迭代？（跑批→暴露判定方法盲区→分题型 V2）
