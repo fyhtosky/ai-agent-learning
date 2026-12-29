@@ -26,8 +26,8 @@ assert "id=4 内容非错误占位"            '"id":4.*MiniAgent'
 assert "id=5 未知工具回 -32602"         '"id":5.*-32602'
 assert "id=6 工具报错文本回传"          '"id":6.*文件不存在'
 
-LINES=$(echo "$OUT" | grep -c '"id"')
-if [ "$LINES" -eq 6 ]; then echo "✅ 响应行数 = 6"; else echo "❌ 响应行数 = $LINES（应 6）"; FAIL=1; fi
+N_LINES=$(echo "$OUT" | grep -c '"id"')
+if [ "$N_LINES" -eq 6 ]; then echo "✅ 响应行数 = 6"; else echo "❌ 响应行数 = ${N_LINES} (应 6)"; FAIL=1; fi
 
 if [ "$CODE" -eq 0 ]; then echo "✅ 进程退出码 0"; else echo "❌ 进程退出码 $CODE"; FAIL=1; fi
 

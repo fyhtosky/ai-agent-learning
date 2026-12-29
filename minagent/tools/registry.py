@@ -92,6 +92,14 @@ class ToolRegistry:
             "required": required,
         }
         return parameters
+
+    def register(self,name: str, description: str, parameters: dict, fn: Callable) -> bool:
+        """注册tool 查重、建tool 、入库"""
+        if name in self._tools:
+            return False
+        self._tools[name]=Tool(name=name, description=description, parameters=parameters, func=fn)
+        return True
+
     # 🔨 任务 1：tool 装饰器
     #   @registry.tool 装饰一个普通函数，自动：
     #   - 取函数名作为 name

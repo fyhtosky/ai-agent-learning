@@ -7,18 +7,19 @@
 import asyncio
 import json
 import sys
+from datetime import datetime, timezone
 
-import minagent.rag  # noqa: F401 —— 副作用导入：触发工具注册（勿删！）
+import minagent.rag
 import minagent.tools.builtin  # noqa: F401 —— 副作用导入：触发工具注册（勿删！）
+from minagent import mcp_protocol
+from minagent.mcp_protocol import JsonRpcError
 from minagent.tools.registry import registry
 
 
-class JsonRpcError(Exception):
-    def __init__(self, code: int, message: str, req_id=None):
-        self.code = code
-        self.message = message
-        self.req_id = req_id
-        super().__init__(message)
+@registry.tool
+def server_time() -> datetime:
+    """返回当时服务器时间"""
+    return datetime.now(timezone.utc).isoformat()
 
 
 class MCPServer:
@@ -35,28 +36,12 @@ class MCPServer:
     def write_message(self, msg: dict):
         """序列化并写出一条响应
         契约：紧凑但行+\\n 结尾+flush(不flush 客户端会一直干等)"""
-        try:
-            json_str = json.dumps(msg, ensure_ascii=False, separators=(",", ":")) + "\n"
-            sys.stdout.write(json_str)
-            sys.stdout.flush()
-        except Exception as e: # noqa: BLE001 —— 协议边界：工具异常不可穷举，必须转成响应而非杀进程
-            print(f"failed to send message: {e}", file=sys.stderr)
+        mcp_protocol.write_message(sys.stdout, msg)
 
     def read_message(self) -> dict | None:
         """从stdin 读一行并解析
         契约：EOF返回None (主循环据此收场)；"""
-        while True:
-            line = sys.stdin.readline()
-            if line == "":
-                return None
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-                return msg
-            except json.decoder.JSONDecodeError as e:
-                raise JsonRpcError(-32700, f"failed to decode message: {e}")
+        return mcp_protocol.read_message(sys.stdin)
 
     def handle_tools_list(self, req: dict) -> dict:
         """解析ToolRegistry 注册的tools
