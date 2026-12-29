@@ -69,23 +69,37 @@ class MiniAgent:
         # 🔨 初始化你需要的组件：llm client、registry（记得触发 builtin 注册）、
         # messages 历史（跨 run 保留 = 多轮对话；每轮 run 之内是循环）
         # MCP 动态接入（W3-D2）：拉起 server 子进程，远程工具注册进 registry
-        self.mcp = MCPClient([sys.executable, "-m", "minagent.mcp_server"])
+        self.mcp = MCPClient(
+            [sys.executable, "-m", "minagent.mcp_server"]
+        )  # 用当前解释器启动 server 子进程
         atexit.register(self.close_mcp)  # 任何退出路径自动收尸，防僵尸子进程
+        # ⚠️ 必须在 try 外无条件注册——曾经缩进进 except：只有失败路径才注册收尸，成功路径漏成孤儿
         try:
-            self.mcp.connect()
-            n = self.mcp.register_remote_tools()
-            print(f"[mcp] 已接入 {n} 个远程工具", file=sys.stderr)
+            self.mcp.connect()  # 三步舞：拉进程 + initialize 握手 + tools/list 服务发现
+            n = (
+                self.mcp.register_remote_tools()
+            )  # 远程工具翻译注册（本地优先：重名跳过，新面孔入库）
+            print(
+                f"[mcp] 已接入 {n} 个远程工具", file=sys.stderr
+            )  # 日志走 stderr（server.py 场景 stdout 是 SSE 流）
         except Exception as e:  # noqa: BLE001 —— MCP 是增强包不是生命线，挂了降级不陪葬
-            print(f"[mcp] 接入失败，仅用本地工具继续：{e}", file=sys.stderr)
-            self.mcp = None
-        self.message: list[dict] = []
-        self.message.append({"role": "system", "content": system_prompt})
-        self._recent_calls: list[tuple[str, str]] = []  # 重复调用检测
+            print(
+                f"[mcp] 接入失败，仅用本地工具继续：{e}", file=sys.stderr
+            )  # 8 个本地工具仍在，只丢远程独有工具
+            self.mcp = None  # 断开标记：之后 close_mcp 走卫兵，空操作
+        self.message: list[dict] = []  # 对话历史（跨 run 保留 = 多轮对话；每轮 run 之内是工具循环）
+        self.message.append(
+            {"role": "system", "content": system_prompt}
+        )  # 人设永远是第一条（trim 的 head 保护区）
+        self._recent_calls: list[
+            tuple[str, str]
+        ] = []  # 重复调用检测：最近 3 次相同 (工具名, 参数) 判重
 
     def close_mcp(self) -> None:
-        if getattr(self, "mcp", None):
-            self.mcp.close()
-            self.mcp = None
+        # atexit 回调：进程退出时无条件被调。卫兵防"__init__ 半路炸了、mcp 还没赋值"的场景
+        if getattr(self, "mcp", None):  # mcp 存在（且非 None）才需要收
+            self.mcp.close()  # 三级收尸：关管道 -> wait(5) -> terminate -> kill
+            self.mcp = None  # 收完置空，防重复收尸
 
     def emit(
         self, event_type: str, data: dict, on_event: Callable | None = None

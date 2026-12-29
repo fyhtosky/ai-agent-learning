@@ -4,22 +4,25 @@
 纪律：消息永远紧凑单行 json.dumps（无 indent）；调试日志走 stderr。
 """
 
-import asyncio
-import json
-import sys
-from datetime import datetime, timezone
+import asyncio  # 每条 tools/call 都可能执行异步工具：用 asyncio.run 一问一答地真跑
+import json  # JSON 编解码：应答帧组装、arguments 字符串化
+import sys  # sys.stdin/stdout：协议流的入口和出口（server 一辈子只有这一对）
+from datetime import datetime, timezone  # server_time 工具的依赖：取当前 UTC 时间
 
-import minagent.rag
-import minagent.tools.builtin  # noqa: F401 —— 副作用导入：触发工具注册（勿删！）
-from minagent import mcp_protocol
-from minagent.mcp_protocol import JsonRpcError
-from minagent.tools.registry import registry
+import minagent.rag  # 副作用导入：rag.py 被 import 时把 retrieve_notes 注册进 registry（勿删！）
+import minagent.tools.builtin  # noqa: F401 —— 副作用导入：触发 builtin 工具注册（勿删！没有它 registry 出厂即空）
+from minagent import mcp_protocol  # 共享协议层（W3-D2 抽取）：帧的收发，server/client 各传自己的流
+from minagent.mcp_protocol import JsonRpcError  # 共享异常词汇表：坏 JSON 的 -32700 靠它接住转应答
+from minagent.tools.registry import registry  # 工具花名册——server 对外暴露的就是它
 
 
-@registry.tool
+@registry.tool  # Week 1 的装饰器：本模块被 import 时把 server_time 登记进 registry——仅 server 进程可见
 def server_time() -> datetime:
-    """返回当时服务器时间"""
-    return datetime.now(timezone.utc).isoformat()
+    """返回当时服务器时间"""  # docstring 必写：装饰器靠它生成 description，缺失直接拒绝注册
+
+    return datetime.now(
+        timezone.utc
+    ).isoformat()  # UTC 时间 + ISO 8601 格式（跨时区无歧义的字符串）
 
 
 class MCPServer:
@@ -35,12 +38,15 @@ class MCPServer:
 
     def write_message(self, msg: dict):
         """序列化并写出一条响应
-        契约：紧凑但行+\\n 结尾+flush(不flush 客户端会一直干等)"""
+        契约：紧凑单行+\\n 结尾+flush(不flush 客户端会一直干等)"""
+        # 帧层已抽取到共享协议模块——server 只负责把自己的 stdout 递过去（依赖注入）
+        # 对端是 client：它从自己的 proc.stdout 读到的，就是我们写进 sys.stdout 的这一行
         mcp_protocol.write_message(sys.stdout, msg)
 
     def read_message(self) -> dict | None:
         """从stdin 读一行并解析
         契约：EOF返回None (主循环据此收场)；"""
+        # 同上：把 stdin 递给共享帧层；返回 None = 客户端关闭了管道 = 主循环 break 干净收场
         return mcp_protocol.read_message(sys.stdin)
 
     def handle_tools_list(self, req: dict) -> dict:
